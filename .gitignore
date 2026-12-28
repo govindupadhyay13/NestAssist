@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.env
+backend/app/data/chroma_db/
+backend/app/data/knowledge_base/_manifest.json
+backend/app/data/knowledge_base/PPF_Test_Upload.pdf
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+npm-debug.log*
+
+# Editors / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
