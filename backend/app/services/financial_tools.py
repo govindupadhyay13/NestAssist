@@ -150,6 +150,7 @@ def calculate_expense_trends() -> dict:
 
 
 def get_upcoming_obligations() -> list[dict]:
+    latest_education = float(MONTHLY_EXPENSES[-1]["education"])
     return [
         {
             "title": "Home Loan Monthly EMI (HDFC)",
@@ -168,7 +169,7 @@ def get_upcoming_obligations() -> list[dict]:
         {
             "title": "School Tuition Fee (Aarav Sharma)",
             "due_date": "2027-01-10",
-            "amount": 14000.0,
+            "amount": latest_education,
             "frequency": "Monthly",
             "category": "Education",
         },

@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Literal
 from google import genai
 from google.genai import types
@@ -37,7 +38,7 @@ class GeminiStructuredOutput(BaseModel):
 
 
 class GeminiService:
-    """Calls Gemini via the official google-genai SDK with structured JSON validation."""
+    """Calls Gemini via the official google-genai SDK with strict evidence validation."""
 
     def generate_grounded_response(
         self,
@@ -64,11 +65,12 @@ class GeminiService:
                 for c in retrieved_chunks
             ],
             "verified_financial_tool_outputs": tool_results,
-            "recent_conversation_turns": (conversation_history or [])[-4:],
+            "conversational_context_only_not_evidence": (conversation_history or [])[-4:],
         }
 
         prompt = (
-            "Answer the user's question using ONLY the supplied evidence below.\n"
+            "Answer the user's question using ONLY retrieved_chunks and verified_financial_tool_outputs.\n"
+            "Do NOT treat conversational_context_only_not_evidence as factual financial evidence.\n"
             "Return valid JSON matching this schema:\n"
             '{"answer": "string", "confidence": "high|medium|low", '
             '"sources": [{"document_name": "string", "page_number": 1, "excerpt": "string"}], '
@@ -92,7 +94,6 @@ class GeminiService:
             )
             raw_text = response.text or ""
             parsed = GeminiStructuredOutput.model_validate_json(raw_text)
-            return parsed
         except ValidationError as exc:
             raise GeminiUnavailableError(
                 f"Gemini returned an invalid response schema: {exc}"
@@ -101,6 +102,85 @@ class GeminiService:
             raise GeminiUnavailableError(
                 f"Gemini service error: {exc}"
             ) from exc
+
+        return self.validate_and_ground_response(parsed, retrieved_chunks, tool_results)
+
+    @staticmethod
+    def validate_and_ground_response(
+        output: GeminiStructuredOutput,
+        retrieved_chunks: list[dict],
+        tool_results: dict,
+    ) -> GeminiStructuredOutput:
+        """Validate citations against retrieved chunks and verify numerical consistency."""
+        valid_pairs = {
+            (c["document_name"], int(c["page_number"])): c for c in retrieved_chunks
+        }
+        limitations = list(output.limitations)
+        validated_sources: list[SourceReference] = []
+        rejected_citations = 0
+
+        for src in output.sources:
+            key = (src.document_name, int(src.page_number))
+            if key in valid_pairs:
+                validated_sources.append(src)
+            else:
+                rejected_citations += 1
+
+        if rejected_citations > 0:
+            limitations.append(
+                f"Removed {rejected_citations} unverified citation(s) not present in retrieved evidence."
+            )
+
+        confidence = output.confidence
+        # Confidence label alone is not proof of correctness: downgrade if no evidence backs it
+        if not validated_sources and not tool_results and confidence == "high":
+            confidence = "low"
+            limitations.append("Confidence downgraded because no verified sources or tool outputs support the answer.")
+
+        # Verify numerical values against deterministic tool outputs when present
+        if tool_results:
+            mismatch_notes = GeminiService._check_numerical_consistency(
+                output.answer, tool_results
+            )
+            if mismatch_notes:
+                confidence = "low"
+                limitations.extend(mismatch_notes)
+
+        return GeminiStructuredOutput(
+            answer=output.answer,
+            confidence=confidence,
+            sources=validated_sources,
+            limitations=list(dict.fromkeys(limitations)),
+        )
+
+    @staticmethod
+    def _check_numerical_consistency(answer: str, tool_results: dict) -> list[str]:
+        """Verify that key deterministic totals mentioned in answer match tool_results."""
+        notes: list[str] = []
+        normalized_answer = answer.replace(",", "")
+        key_checks = [
+            ("net_worth_inr", "net worth"),
+            ("total_assets_inr", "total assets"),
+            ("total_liabilities_inr", "total liabilities"),
+            ("total_investments_inr", "total investments"),
+        ]
+        # Extract standalone numbers (>= 4 digits) from the answer
+        answer_numbers = {
+            float(m) for m in re.findall(r"\b\d{4,}(?:\.\d+)?\b", normalized_answer)
+        }
+        if not answer_numbers:
+            return notes
+
+        for key, label in key_checks:
+            if key in tool_results and label in answer.lower():
+                expected = float(tool_results[key])
+                # Check if expected appears in answer_numbers (within 1 INR tolerance)
+                if not any(abs(num - expected) <= 1.0 for num in answer_numbers):
+                    notes.append(
+                        f"Numerical verification warning: answer's {label} figure did not match "
+                        f"deterministic value INR {expected:,.0f}."
+                    )
+        return notes
 
 
 gemini_service = GeminiService()

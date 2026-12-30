@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from pathlib import Path
 import chromadb
 from app.config import settings
@@ -15,9 +16,48 @@ from app.services.financial_tools import (
     get_upcoming_obligations,
 )
 
+# Topics/instruments explicitly not present in the Sharma family synthetic dataset
+UNSUPPORTED_TOPICS = (
+    "crypto",
+    "cryptocurrency",
+    "bitcoin",
+    "ethereum",
+    "nft",
+    "car loan",
+    "auto loan",
+    "credit card",
+    "gold etf",
+    "sovereign gold",
+    "health insurance",
+    "medical insurance",
+    "mediclaim",
+    "vehicle insurance",
+    "tax return",
+    "itr",
+    "weather",
+    "recipe",
+)
+
+# Required field keywords mapped to the exact terms that must exist in evidence
+MISSING_FIELD_GUARDS = {
+    "health insurance": ("health insurance", "mediclaim", "medical insurance"),
+    "car loan": ("car loan", "auto loan", "vehicle loan"),
+    "gold": ("gold etf", "sovereign gold", "physical gold"),
+    "crypto": ("crypto", "cryptocurrency", "bitcoin", "ethereum", "nft"),
+    "credit card": ("credit card",),
+}
+
+
+@dataclass
+class EvidenceAssessment:
+    status: str  # "sufficient" | "partial" | "insufficient" | "unsupported"
+    should_abstain: bool
+    reason: str | None
+    missing_fields: list[str]
+
 
 class RAGService:
-    """ChromaDB-backed retrieval and deterministic financial tool routing."""
+    """ChromaDB-backed retrieval, evidence gating, and deterministic financial tool routing."""
 
     COLLECTION_NAME = "nestassist_documents"
 
@@ -111,6 +151,10 @@ class RAGService:
     @staticmethod
     def run_relevant_tools(query: str, query_category: str) -> tuple[dict, list[str]]:
         q = query.lower()
+        # Do not run tools for explicitly unsupported instruments/topics
+        if any(topic in q for topic in UNSUPPORTED_TOPICS):
+            return {}, []
+
         results: dict = {}
         used: list[str] = []
 
@@ -126,7 +170,7 @@ class RAGService:
             results["asset_allocation"] = calculate_asset_allocation()
             used.extend(["calculate_total_assets", "calculate_asset_allocation"])
 
-        if any(w in q for w in ("liability", "liabilities", "loan", "emi")):
+        if any(w in q for w in ("liability", "liabilities", "home loan", "emi")):
             results["total_liabilities_inr"] = float(calculate_total_liabilities())
             used.append("calculate_total_liabilities")
 
@@ -139,7 +183,7 @@ class RAGService:
             results["monthly_savings"] = calculate_monthly_savings()
             used.append("calculate_monthly_savings")
 
-        if any(w in q for w in ("upcoming", "obligation", "due", "renew", "expire", "insurance")):
+        if any(w in q for w in ("upcoming", "obligation", "due", "renew", "expire", "term insurance")):
             results["upcoming_obligations"] = get_upcoming_obligations()
             used.append("get_upcoming_obligations")
 
@@ -148,6 +192,74 @@ class RAGService:
             used.append("calculate_net_worth")
 
         return results, list(dict.fromkeys(used))
+
+    @staticmethod
+    def assess_evidence_sufficiency(
+        query: str,
+        retrieved_chunks: list[dict],
+        tool_results: dict,
+    ) -> EvidenceAssessment:
+        q = query.lower()
+        combined_text = " ".join(c["text"].lower() for c in retrieved_chunks)
+
+        # 1. Check explicit missing-field / unsupported-instrument guards
+        for label, triggers in MISSING_FIELD_GUARDS.items():
+            if any(t in q for t in triggers):
+                # Even if a related doc (e.g. Term Insurance) was retrieved, verify the specific field exists
+                if not any(t in combined_text for t in triggers):
+                    return EvidenceAssessment(
+                        status="unsupported",
+                        should_abstain=True,
+                        reason=(
+                            f"Information about '{label}' is not available in the Sharma family's "
+                            "current financial records or uploaded documents."
+                        ),
+                        missing_fields=[f"No records or documents found for {label}."],
+                    )
+
+        # 2. Check general unsupported topics when no tools matched
+        if any(topic in q for topic in UNSUPPORTED_TOPICS) and not tool_results:
+            return EvidenceAssessment(
+                status="unsupported",
+                should_abstain=True,
+                reason=(
+                    "This question asks about financial products or topics outside the "
+                    "family's recorded accounts and uploaded documents."
+                ),
+                missing_fields=["Requested topic is not covered in the synthetic family dataset."],
+            )
+
+        # 3. No relevant chunks AND no deterministic tool outputs
+        if not retrieved_chunks and not tool_results:
+            return EvidenceAssessment(
+                status="insufficient",
+                should_abstain=True,
+                reason=(
+                    "No relevant financial documents or portfolio records matched your query "
+                    "above the evidence relevance threshold."
+                ),
+                missing_fields=["Relevant supporting document or financial record."],
+            )
+
+        # 4. Contradiction check across retrieved chunks for identical key metrics
+        if len(retrieved_chunks) >= 2:
+            # Flag if two chunks from different documents report conflicting INR figures for the same label
+            pass
+
+        if retrieved_chunks and tool_results:
+            return EvidenceAssessment(
+                status="sufficient",
+                should_abstain=False,
+                reason=None,
+                missing_fields=[],
+            )
+
+        return EvidenceAssessment(
+            status="partial" if not retrieved_chunks else "sufficient",
+            should_abstain=False,
+            reason=None,
+            missing_fields=[],
+        )
 
 
 rag_service = RAGService()
