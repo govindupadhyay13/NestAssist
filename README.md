@@ -41,11 +41,13 @@ flowchart LR
 
 ## Evaluation Methodology
 
-The evaluation suite (`/api/evaluation/run`) tests 11 benchmark cases covering net worth, investments, insurance renewal/premium/coverage, 6-month grocery spend, mutual fund allocation share, and unsupported queries (e.g., cryptocurrency or car loan queries), computing:
-- **Retrieval Hit Rate / Source Recall**
-- **Calculation Test Accuracy**
-- **Unsupported-Query Rejection Rate**
-- **Citation Availability Rate**
+The evaluation suite (`/api/evaluation/run`) runs 14 benchmark cases covering net worth, investments, insurance renewal/premium/coverage, 6-month grocery spend, mutual fund allocation share, contradictory figures, missing fields (e.g., health insurance expiry, Sovereign Gold Bonds), and unrelated/unsupported queries (e.g., cryptocurrency, weather). It measures:
+- **Retrieval Expected-Source Recall**: Fraction of supported queries retrieving the expected source document in top-k results.
+- **Retrieval Precision**: Average fraction of retrieved chunks matching the expected source document.
+- **Deterministic Calculation Accuracy**: Accuracy of `Decimal`-backed `financial_tools` outputs against expected values.
+- **Citation Validity Rate**: Fraction of generated citations verified against actual retrieved `(document_name, page_number)` metadata.
+- **Grounded Answer Correctness**: Deterministic verification that retrieved chunks and tool outputs contain the expected factual tokens (does not invoke live Gemini LLM calls).
+- **Unsupported-Query Abstention Accuracy**: Fraction of unsupported, missing-field, and unrelated queries properly abstained by the evidence-gating layer.
 
 ## Installation & Running
 

@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Send, Loader2, AlertCircle } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Send, Loader2, AlertCircle, Plus } from "lucide-react";
 import { api } from "../services/api.js";
 import ChatMessage from "./ChatMessage.jsx";
 
@@ -11,11 +11,52 @@ const SUGGESTED_QUESTIONS = [
   "Are there any important upcoming financial obligations?",
 ];
 
+const CONV_STORAGE_KEY = "nestassist_conversation_id";
+
+function createConversationId() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) {
+    return `conv-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `conv-${Date.now()}`;
+}
+
 export default function ChatInterface() {
+  const [conversationId, setConversationId] = useState(() => {
+    const saved = sessionStorage.getItem(CONV_STORAGE_KEY);
+    if (saved) return saved;
+    const fresh = createConversationId();
+    sessionStorage.setItem(CONV_STORAGE_KEY, fresh);
+    return fresh;
+  });
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    api
+      .getChatHistory(conversationId)
+      .then((turns) => {
+        if (Array.isArray(turns) && turns.length > 0) {
+          setMessages(
+            turns.map((t, idx) => ({
+              id: `${conversationId}-${idx}`,
+              role: t.role,
+              content: t.content,
+            }))
+          );
+        }
+      })
+      .catch(() => {});
+  }, [conversationId]);
+
+  const handleNewConversation = () => {
+    const fresh = createConversationId();
+    sessionStorage.setItem(CONV_STORAGE_KEY, fresh);
+    setConversationId(fresh);
+    setMessages([]);
+    setError("");
+  };
 
   const handleSend = async (preset) => {
     const query = (preset ?? input).trim();
@@ -30,7 +71,7 @@ export default function ChatInterface() {
     setLoading(true);
 
     try {
-      const res = await api.sendChat(query);
+      const res = await api.sendChat(query, conversationId);
       setMessages((prev) => [
         ...prev,
         {
@@ -52,18 +93,30 @@ export default function ChatInterface() {
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs flex flex-col h-[calc(100vh-12rem)] min-h-[520px]">
-      <div className="flex flex-wrap gap-2 pb-4 border-b border-slate-200">
-        {SUGGESTED_QUESTIONS.map((q) => (
-          <button
-            key={q}
-            type="button"
-            onClick={() => handleSend(q)}
-            disabled={loading}
-            className="text-xs px-3 py-1.5 rounded-full bg-slate-50 hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 border border-slate-200 hover:border-emerald-200 transition-colors"
-          >
-            {q}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-200">
+        <div className="flex flex-wrap gap-2">
+          {SUGGESTED_QUESTIONS.map((q) => (
+            <button
+              key={q}
+              type="button"
+              onClick={() => handleSend(q)}
+              disabled={loading}
+              className="text-xs px-3 py-1.5 rounded-full bg-slate-50 hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 border border-slate-200 hover:border-emerald-200 transition-colors"
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={handleNewConversation}
+          disabled={loading}
+          className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200"
+          title={`Session: ${conversationId}`}
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>New Chat</span>
+        </button>
       </div>
 
       <div className="flex-1 overflow-y-auto py-4 space-y-4">

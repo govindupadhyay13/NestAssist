@@ -28,7 +28,13 @@ export const api = {
       })
       .then((r) => r.data);
   },
-  sendChat: (message, conversationId = "sharma_default") =>
+  getChatHistory: (conversationId) =>
+    client
+      .get(`/chat/history/${encodeURIComponent(conversationId)}`, {
+        params: { family_id: "sharma_family" },
+      })
+      .then((r) => r.data),
+  sendChat: (message, conversationId) =>
     client
       .post("/chat", {
         message,

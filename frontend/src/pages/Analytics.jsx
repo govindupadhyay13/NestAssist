@@ -93,29 +93,41 @@ export default function Analytics() {
 
         {evalReport && (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
-                <div className="text-xs text-slate-500">Retrieval Hit Rate</div>
+                <div className="text-xs text-slate-500">Expected-Source Recall</div>
                 <div className="text-lg font-semibold text-slate-900">
-                  {Math.round(evalReport.retrieval_hit_rate * 100)}%
+                  {Math.round(evalReport.retrieval_expected_source_recall * 100)}%
                 </div>
               </div>
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
-                <div className="text-xs text-slate-500">Source Recall</div>
+                <div className="text-xs text-slate-500">Retrieval Precision</div>
                 <div className="text-lg font-semibold text-slate-900">
-                  {Math.round(evalReport.source_recall * 100)}%
+                  {Math.round(evalReport.retrieval_precision * 100)}%
                 </div>
               </div>
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
                 <div className="text-xs text-slate-500">Calculation Accuracy</div>
                 <div className="text-lg font-semibold text-emerald-700">
-                  {Math.round(evalReport.calculation_test_accuracy * 100)}%
+                  {Math.round(evalReport.deterministic_calculation_accuracy * 100)}%
                 </div>
               </div>
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
-                <div className="text-xs text-slate-500">Unsupported Rejection</div>
+                <div className="text-xs text-slate-500">Citation Validity</div>
                 <div className="text-lg font-semibold text-slate-900">
-                  {Math.round(evalReport.unsupported_query_rejection_rate * 100)}%
+                  {Math.round(evalReport.citation_validity_rate * 100)}%
+                </div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                <div className="text-xs text-slate-500">Grounded Answer Check</div>
+                <div className="text-lg font-semibold text-slate-900">
+                  {Math.round(evalReport.grounded_answer_correctness * 100)}%
+                </div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                <div className="text-xs text-slate-500">Abstention Accuracy</div>
+                <div className="text-lg font-semibold text-slate-900">
+                  {Math.round(evalReport.unsupported_query_abstention_accuracy * 100)}%
                 </div>
               </div>
             </div>
