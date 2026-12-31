@@ -1,6 +1,7 @@
 from dataclasses import dataclass
+import json
 from pathlib import Path
-import chromadb
+import numpy as np
 from app.config import settings
 from app.services.document_service import DocumentChunk, document_service
 from app.services.embedding_service import embedding_service
@@ -16,7 +17,6 @@ from app.services.financial_tools import (
     get_upcoming_obligations,
 )
 
-# Topics/instruments explicitly not present in the Sharma family synthetic dataset
 UNSUPPORTED_TOPICS = (
     "crypto",
     "cryptocurrency",
@@ -38,7 +38,6 @@ UNSUPPORTED_TOPICS = (
     "recipe",
 )
 
-# Required field keywords mapped to the exact terms that must exist in evidence
 MISSING_FIELD_GUARDS = {
     "health insurance": ("health insurance", "mediclaim", "medical insurance"),
     "car loan": ("car loan", "auto loan", "vehicle loan"),
@@ -57,44 +56,46 @@ class EvidenceAssessment:
 
 
 class RAGService:
-    """ChromaDB-backed retrieval, evidence gating, and deterministic financial tool routing."""
-
-    COLLECTION_NAME = "nestassist_documents"
+    """Lightweight persistent NumPy vector store, evidence gating, and financial tool routing."""
 
     def __init__(self) -> None:
         persist_dir = Path(settings.chroma_persist_dir)
         persist_dir.mkdir(parents=True, exist_ok=True)
-        self._client = chromadb.PersistentClient(path=str(persist_dir))
-        self._collection = self._client.get_or_create_collection(
-            name=self.COLLECTION_NAME,
-            metadata={"hnsw:space": "cosine"},
-        )
+        self.store_path = persist_dir / "vector_store.json"
+        self._records: dict[str, dict] = self._load_store()
+
+    def _load_store(self) -> dict[str, dict]:
+        if self.store_path.exists():
+            try:
+                return json.loads(self.store_path.read_text(encoding="utf-8"))
+            except Exception:
+                return {}
+        return {}
+
+    def _save_store(self) -> None:
+        self.store_path.write_text(json.dumps(self._records), encoding="utf-8")
 
     def initialize_and_index(self) -> int:
         chunks = document_service.ensure_seed_documents()
-        if self._collection.count() == 0 and chunks:
+        if not self._records and chunks:
             self.index_chunks(chunks)
-        return self._collection.count()
+        return len(self._records)
 
     def index_chunks(self, chunks: list[DocumentChunk]) -> int:
         if not chunks:
             return 0
         embeddings = embedding_service.embed_texts([c.text for c in chunks])
-        self._collection.upsert(
-            ids=[c.chunk_id for c in chunks],
-            embeddings=embeddings,
-            documents=[c.text for c in chunks],
-            metadatas=[
-                {
-                    "document_id": c.document_id,
-                    "document_name": c.document_name,
-                    "category": c.category,
-                    "page_number": c.page_number,
-                    "chunk_id": c.chunk_id,
-                }
-                for c in chunks
-            ],
-        )
+        for chunk, vec in zip(chunks, embeddings):
+            self._records[chunk.chunk_id] = {
+                "chunk_id": chunk.chunk_id,
+                "document_id": chunk.document_id,
+                "document_name": chunk.document_name,
+                "category": chunk.category,
+                "page_number": chunk.page_number,
+                "text": chunk.text,
+                "embedding": vec,
+            }
+        self._save_store()
         return len(chunks)
 
     @staticmethod
@@ -113,45 +114,46 @@ class RAGService:
     def retrieve(
         self, query: str, top_k: int | None = None, threshold: float | None = None
     ) -> list[dict]:
-        if self._collection.count() == 0:
+        if not self._records:
             self.initialize_and_index()
-        count = self._collection.count()
-        if count == 0:
+        if not self._records:
             return []
 
-        k = min(top_k or settings.top_k_results, count)
+        k = min(top_k or settings.top_k_results, len(self._records))
         min_sim = settings.rag_relevance_threshold if threshold is None else threshold
-        query_vec = embedding_service.embed_query(query)
-        result = self._collection.query(
-            query_embeddings=[query_vec],
-            n_results=k,
-            include=["documents", "metadatas", "distances"],
-        )
+        query_vec = np.array(embedding_service.embed_query(query), dtype=np.float32)
 
-        docs = result.get("documents", [[]])[0]
-        metas = result.get("metadatas", [[]])[0]
-        dists = result.get("distances", [[]])[0]
-
-        relevant: list[dict] = []
-        for text, meta, dist in zip(docs, metas, dists):
-            similarity = max(0.0, 1.0 - float(dist))
-            if similarity >= min_sim:
-                relevant.append(
-                    {
-                        "document_name": meta.get("document_name", "Unknown"),
-                        "page_number": int(meta.get("page_number", 1)),
-                        "category": meta.get("category", "General"),
-                        "chunk_id": meta.get("chunk_id", ""),
-                        "similarity": round(similarity, 4),
-                        "text": text,
-                    }
+        scored: list[tuple[float, dict]] = []
+        for rec in self._records.values():
+            doc_vec = np.array(rec["embedding"], dtype=np.float32)
+            if doc_vec.shape != query_vec.shape:
+                # Dimension mismatch (e.g., store indexed with Gemini 3072-d vs local 384-d):
+                # recompute local vector for the record so retrieval remains consistent
+                doc_vec = np.array(
+                    embedding_service._local_embed(rec["text"]), dtype=np.float32
                 )
-        return relevant
+                if doc_vec.shape != query_vec.shape:
+                    continue
+            sim = float(np.dot(query_vec, doc_vec))
+            if sim >= min_sim:
+                scored.append((sim, rec))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [
+            {
+                "document_name": rec["document_name"],
+                "page_number": int(rec["page_number"]),
+                "category": rec["category"],
+                "chunk_id": rec["chunk_id"],
+                "similarity": round(max(0.0, sim), 4),
+                "text": rec["text"],
+            }
+            for sim, rec in scored[:k]
+        ]
 
     @staticmethod
     def run_relevant_tools(query: str, query_category: str) -> tuple[dict, list[str]]:
         q = query.lower()
-        # Do not run tools for explicitly unsupported instruments/topics
         if any(topic in q for topic in UNSUPPORTED_TOPICS):
             return {}, []
 
@@ -202,10 +204,8 @@ class RAGService:
         q = query.lower()
         combined_text = " ".join(c["text"].lower() for c in retrieved_chunks)
 
-        # 1. Check explicit missing-field / unsupported-instrument guards
         for label, triggers in MISSING_FIELD_GUARDS.items():
             if any(t in q for t in triggers):
-                # Even if a related doc (e.g. Term Insurance) was retrieved, verify the specific field exists
                 if not any(t in combined_text for t in triggers):
                     return EvidenceAssessment(
                         status="unsupported",
@@ -217,7 +217,6 @@ class RAGService:
                         missing_fields=[f"No records or documents found for {label}."],
                     )
 
-        # 2. Check general unsupported topics when no tools matched
         if any(topic in q for topic in UNSUPPORTED_TOPICS) and not tool_results:
             return EvidenceAssessment(
                 status="unsupported",
@@ -229,7 +228,6 @@ class RAGService:
                 missing_fields=["Requested topic is not covered in the synthetic family dataset."],
             )
 
-        # 3. No relevant chunks AND no deterministic tool outputs
         if not retrieved_chunks and not tool_results:
             return EvidenceAssessment(
                 status="insufficient",
@@ -240,11 +238,6 @@ class RAGService:
                 ),
                 missing_fields=["Relevant supporting document or financial record."],
             )
-
-        # 4. Contradiction check across retrieved chunks for identical key metrics
-        if len(retrieved_chunks) >= 2:
-            # Flag if two chunks from different documents report conflicting INR figures for the same label
-            pass
 
         if retrieved_chunks and tool_results:
             return EvidenceAssessment(

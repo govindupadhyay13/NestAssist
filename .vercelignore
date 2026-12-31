@@ -1,0 +1,9 @@
+backend/.venv
+frontend/node_modules
+frontend/dist
+backend/app/data/chroma_db
+**/__pycache__
+.pytest_cache
+.env
+backend/.env
+.git

@@ -1,5 +1,4 @@
 from decimal import Decimal, ROUND_HALF_UP
-import pandas as pd
 from app.data.seed_data import (
     BANK_ACCOUNTS,
     HOME_LOAN_EMI,
@@ -103,35 +102,37 @@ def calculate_monthly_savings() -> dict:
 
 
 def calculate_expense_trends() -> dict:
-    df = pd.DataFrame(
-        [
-            {
-                "month": r["month"],
-                "label": r["label"],
-                **{c: float(r[c]) for c in EXPENSE_CATEGORIES},
-            }
-            for r in MONTHLY_EXPENSES
-        ]
-    )
-    df["total"] = df[EXPENSE_CATEGORIES].sum(axis=1)
-    df["mom_change_pct"] = df["total"].pct_change() * 100.0
-
     trends = []
-    for _, row in df.iterrows():
-        mom = None if pd.isna(row["mom_change_pct"]) else round(float(row["mom_change_pct"]), 2)
+    prev_total: float | None = None
+    cat_sums = {cat: Decimal("0.00") for cat in EXPENSE_CATEGORIES}
+    total_6m = Decimal("0.00")
+
+    for r in MONTHLY_EXPENSES:
+        row_total = sum((r[c] for c in EXPENSE_CATEGORIES), Decimal("0.00"))
+        total_6m += row_total
+        for cat in EXPENSE_CATEGORIES:
+            cat_sums[cat] += r[cat]
+
+        total_f = float(_q(row_total))
+        mom = (
+            round(((total_f - prev_total) / prev_total) * 100.0, 2)
+            if prev_total and prev_total > 0
+            else None
+        )
+        prev_total = total_f
         trends.append(
             {
-                "month": row["label"],
-                "total_expense": round(float(row["total"]), 2),
+                "month": r["label"],
+                "total_expense": total_f,
                 "mom_change_pct": mom,
             }
         )
 
-    total_6m = Decimal(str(round(float(df["total"].sum()), 2)))
+    num_months = Decimal(len(MONTHLY_EXPENSES))
     category_totals = []
     for cat in EXPENSE_CATEGORIES:
-        cat_sum = Decimal(str(round(float(df[cat].sum()), 2)))
-        avg_m = _q(cat_sum / Decimal(len(df)))
+        cat_sum = _q(cat_sums[cat])
+        avg_m = _q(cat_sum / num_months)
         share = _q((cat_sum / total_6m) * Decimal("100")) if total_6m > 0 else Decimal("0.00")
         category_totals.append(
             {
@@ -145,7 +146,7 @@ def calculate_expense_trends() -> dict:
     return {
         "trends": trends,
         "category_totals": category_totals,
-        "average_monthly_spend": float(_q(total_6m / Decimal(len(df)))),
+        "average_monthly_spend": float(_q(total_6m / num_months)),
     }
 
 
