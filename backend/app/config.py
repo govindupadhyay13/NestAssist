@@ -1,7 +1,10 @@
+import os
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent
+IS_VERCEL = bool(os.environ.get("VERCEL"))
+DEFAULT_DATA_DIR = Path("/tmp/nestassist") if IS_VERCEL else (BASE_DIR / "data")
 
 
 class Settings(BaseSettings):
@@ -13,8 +16,8 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-helium"
     embedding_model: str = "all-MiniLM-L6-v2"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
-    knowledge_base_dir: str = str(BASE_DIR / "data" / "knowledge_base")
-    chroma_persist_dir: str = str(BASE_DIR / "data" / "chroma_db")
+    knowledge_base_dir: str = str(DEFAULT_DATA_DIR / "knowledge_base")
+    chroma_persist_dir: str = str(DEFAULT_DATA_DIR / "chroma_db")
     max_upload_size_mb: int = 10
     chunk_tokens: int = 500
     chunk_overlap_tokens: int = 80
